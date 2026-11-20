@@ -125,6 +125,22 @@ body {
   margin-bottom: 1.5rem;
 }
 
+.saramin-result {
+  margin-top: 0.75rem;
+  color: var(--text-muted);
+  font-size: 0.875rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.saramin-result summary {
+  cursor: pointer;
+}
+
+.saramin-result ul {
+  padding-left: 1.5rem;
+}
+
 .stat-card {
   flex: 1 1 180px;
   background: var(--bg-dark);

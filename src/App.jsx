@@ -90,9 +90,14 @@ function App() {
   const [isDownloading, setIsDownloading] = useState(false);
   const [currentIdx, setCurrentIdx] = useState(-1);
   const [progress, setProgress] = useState(0);
+  const [saraminProgress, setSaraminProgress] = useState(null);
+  const [saraminResult, setSaraminResult] = useState(null);
 
   const fileInputRef = useRef(null);
   const folderInputRef = useRef(null);
+  const saraminInputRef = useRef(null);
+  const saraminTemplateRef = useRef(null);
+  const isConvertingPpt = saraminProgress !== null;
 
   const onDrop = useCallback(async (acceptedFiles) => {
     const collected = [];
@@ -168,9 +173,34 @@ function App() {
     }
   };
 
+  const downloadSaramin = async (templateFile) => {
+    if (!files.length || isConvertingPpt) return;
+    setSaraminProgress(0);
+    setSaraminResult(null);
+    try {
+      const { prepareSaraminTemplate, buildSaraminDownload } = await import('./lib/saraminPptx.js');
+      if (templateFile) saraminTemplateRef.current = await prepareSaraminTemplate(templateFile);
+      const result = await buildSaraminDownload(saraminTemplateRef.current, files, setSaraminProgress);
+      if (result.blob) {
+        const url = URL.createObjectURL(result.blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = result.name;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      setSaraminResult({ count: result.count, total: files.length, issues: result.issues });
+    } catch (error) {
+      setSaraminResult({ count: 0, total: files.length, issues: [error.message] });
+    } finally {
+      setSaraminProgress(null);
+    }
+  };
+
   const removeFile = (targetIndex) => {
     setFiles((prev) => prev.filter((_, index) => index !== targetIndex));
     setResults((prev) => prev.filter((_, index) => index !== targetIndex));
+    setSaraminResult(null);
   };
 
   const clearAll = () => {
@@ -180,6 +210,8 @@ function App() {
     setCurrentIdx(-1);
     setIsProcessing(false);
     setIsDownloading(false);
+    setSaraminResult(null);
+    saraminTemplateRef.current = null;
   };
 
   const stats = useMemo(() => ({
@@ -256,7 +288,7 @@ function App() {
           </div>
 
           <div className="action-row">
-            <button className="btn-primary" disabled={isProcessing} onClick={startProcessing}>
+            <button className="btn-primary" disabled={isProcessing || isConvertingPpt} onClick={startProcessing}>
               {isProcessing ? '추출 중...' : '업데이트 버전 실행'}
             </button>
             <button
@@ -266,9 +298,46 @@ function App() {
             >
               {isDownloading ? 'Excel 생성 중...' : '예쁘게 Excel 다운로드'}
             </button>
-            <button className="btn-secondary" disabled={isProcessing || isDownloading} onClick={clearAll}>
+            <button
+              className="btn-secondary"
+              disabled={isProcessing || isDownloading || isConvertingPpt}
+              onClick={() => saraminTemplateRef.current ? downloadSaramin() : saraminInputRef.current?.click()}
+            >
+              {isConvertingPpt
+                ? (saraminProgress ? 'PPT 변환 중 ' + saraminProgress + ' / ' + files.length : '양식 확인 중...')
+                : '사람인 PPT 변환'}
+            </button>
+            <input
+              type="file"
+              hidden
+              ref={saraminInputRef}
+              aria-label="빈 사람인 프로필 양식 4.2 선택"
+              accept=".pptx"
+              onChange={(event) => {
+                const template = event.target.files[0];
+                event.target.value = '';
+                if (template) downloadSaramin(template);
+              }}
+            />
+            <button className="btn-secondary" disabled={isProcessing || isDownloading || isConvertingPpt} onClick={clearAll}>
               전체 초기화
             </button>
+          </div>
+
+          <div aria-live="polite">
+            {saraminResult && (
+              <div className="saramin-result">
+                <p>사람인 PPT 변환 {saraminResult.count}/{saraminResult.total}건 완료</p>
+                {saraminResult.issues.length > 0 && (
+                  <details open={!saraminResult.count}>
+                    <summary>확인 필요한 파일 {saraminResult.issues.length}건</summary>
+                    <ul>
+                      {saraminResult.issues.map((issue, index) => <li key={index}>{issue}</li>)}
+                    </ul>
+                  </details>
+                )}
+              </div>
+            )}
           </div>
 
           {isProcessing && (
@@ -303,7 +372,7 @@ function App() {
                   </div>
                   <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
                     <span className={`status-badge ${statusClass}`}>{status}</span>
-                    {!isProcessing && (
+                    {!isProcessing && !isConvertingPpt && (
                       <button
                         className="btn-secondary"
                         style={{ padding: '0.4rem 0.8rem' }}
