@@ -125,6 +125,7 @@ body {
   margin-bottom: 1.5rem;
 }
 
+.upload-notice,
 .saramin-result {
   margin-top: 0.75rem;
   color: var(--text-muted);

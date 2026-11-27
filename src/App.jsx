@@ -86,6 +86,7 @@ const downloadWorkbook = async (results) => {
 
 function App() {
   const [files, setFiles] = useState([]);
+  const [uploadNotice, setUploadNotice] = useState('');
   const [results, setResults] = useState([]);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
@@ -113,34 +114,57 @@ function App() {
   }, []);
 
   const onDrop = useCallback(async (acceptedFiles) => {
+    if (!acceptedFiles.length) return;
     const collected = [];
+    const unreadableArchives = [];
 
     for (const file of acceptedFiles) {
+      if (file.name.startsWith('~$')) continue;
       const lowerFileName = file.name.toLowerCase();
+      const sourcePath = normalizeRelativePath(file.webkitRelativePath, file.name);
 
-      if (lowerFileName.endsWith('.pptx') && !file.name.startsWith('~$')) {
-        collected.push(createUploadItem(file, file.webkitRelativePath || file.name));
+      if (lowerFileName.endsWith('.pptx')) {
+        collected.push(createUploadItem(file, sourcePath));
         continue;
       }
 
       if (lowerFileName.endsWith('.zip')) {
-        const zip = await JSZip.loadAsync(file);
-        const pptxNames = Object.keys(zip.files).filter(
-          (name) => name.toLowerCase().endsWith('.pptx') && !name.split('/').pop().startsWith('~$')
-        );
-
-        for (const name of pptxNames) {
-          const blob = await zip.file(name).async('blob');
-          const extractedFile = new File([blob], name.split('/').pop(), {
-            type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-          });
-          collected.push(createUploadItem(extractedFile, `${file.name.replace(/\.zip$/i, '')}/${name}`));
+        try {
+          const zip = await JSZip.loadAsync(file);
+          const archiveItems = [];
+          const archivePath = sourcePath.replace(/\.zip$/i, '');
+          for (const entry of Object.values(zip.files)) {
+            const name = entry.name.split('/').pop();
+            if (entry.dir || !name.toLowerCase().endsWith('.pptx') || name.startsWith('~$')) continue;
+            const blob = await entry.async('blob');
+            const extractedFile = new File([blob], name, {
+              type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+            });
+            archiveItems.push(createUploadItem(extractedFile, `${archivePath}/${entry.name}`));
+          }
+          collected.push(...archiveItems);
+        } catch {
+          unreadableArchives.push(sourcePath);
         }
       }
     }
 
-    setFiles((prev) => [...prev, ...collected]);
+    if (collected.length) setFiles((prev) => [...prev, ...collected]);
+    const skipped = unreadableArchives.length
+      ? '열 수 없는 ZIP ' + unreadableArchives.length + '개를 건너뛰었습니다: ' + unreadableArchives.join(', ')
+      : '';
+    setUploadNotice([
+      !collected.length && '선택한 항목에 지원하는 PPTX가 없습니다.',
+      skipped,
+    ].filter(Boolean).join(' '));
   }, []);
+
+  const handleSelection = (event) => {
+    const input = event.currentTarget;
+    const selected = Array.from(input.files || []);
+    input.value = '';
+    onDrop(selected);
+  };
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
@@ -237,6 +261,7 @@ function App() {
 
   const clearAll = () => {
     setFiles([]);
+    setUploadNotice('');
     setResults([]);
     setProgress(0);
     setCurrentIdx(-1);
@@ -278,14 +303,14 @@ function App() {
           ref={fileInputRef}
           style={{ display: 'none' }}
           multiple
-          onChange={(event) => onDrop(Array.from(event.target.files || []))}
+          onChange={handleSelection}
         />
         <input
           type="file"
           ref={folderInputRef}
           style={{ display: 'none' }}
           webkitdirectory="true"
-          onChange={(event) => onDrop(Array.from(event.target.files || []))}
+          onChange={handleSelection}
         />
       </div>
 
@@ -300,6 +325,8 @@ function App() {
           </p>
         </div>
       </div>
+
+      {uploadNotice && <p className="upload-notice" role="status">{uploadNotice}</p>}
 
       {files.length > 0 && (
         <div className="result-area">
