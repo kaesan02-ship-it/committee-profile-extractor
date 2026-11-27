@@ -107,7 +107,6 @@ export const prepareSaraminTemplate = async (file) => {
     parts: [...parts, [LAYOUT, xml(layout)], [PRESENTATION, xml(presentation)],
       [PRES_RELS, xml(presRels)], [ROOT_RELS, xml(rootRels)]],
     slide: xml(slide), slideRels: xml(slideRels), contentTypes: xml(contentTypes),
-    layoutSlots,
   };
 };
 
@@ -134,18 +133,40 @@ const fillText = (shape, layoutShape, value, idx) => {
 };
 
 const cellText = (cell) => elements(cell, A, 'p').map((p) =>
-  elements(p, A, 't').map((t) => t.textContent).join('').trim()
+  [...p.children].map((node) => node.localName === 'br' ? '\n' : first(node, A, 't')?.textContent || '').join('').trim()
 ).filter(Boolean).join('\n');
 
-const extractCredentials = (slides) => {
+const compactLabel = (value) => value.replace(/\s+/g, '');
+const rowCells = (row) => [...row.children].filter((node) => node.namespaceURI === A && node.localName === 'tc');
+const isMerged = (cell, key) => ['1', 'true'].includes(cell?.getAttribute(key));
+const isExtraLabel = (label) => /^(?:기타(?:사항)?|자격(?:증|사항)?(?:(?:및)?(?:교육)?이수)?(?:[,·/]*(?:및)?(?:저서|논문|수상))*|교육이수|저서|논문|수상(?:이력|내역)?)$/.test(label);
+
+const extractCredentials = (sources) => {
   const values = new Set();
-  for (const slide of slides) {
-    for (const row of elements(slide, A, 'tr')) {
-      const cells = [...row.children].filter((node) => node.namespaceURI === A && node.localName === 'tc');
-      const label = cells[0] && cellText(cells[0]).replace(/\s+/g, '');
-      if (!label || !/^(?:기타|자격사항|자격(?:및(?:교육)?이수)?(?:[,·/]*(?:저서|논문))*|자격및저서)$/.test(label)) continue;
-      const value = cells.slice(1).map(cellText).filter(Boolean);
-      if (value.length === 1) values.add(value[0]);
+  for (const { slide, layout } of sources) {
+    for (const table of elements(slide, A, 'tbl')) {
+      let mergedRows = 0;
+      for (const row of elements(table, A, 'tr')) {
+        const [label, ...cells] = rowCells(row);
+        const explicit = isExtraLabel(compactLabel(cellText(label)));
+        const continued = mergedRows > 0 && isMerged(label, 'vMerge');
+        mergedRows = explicit ? Math.max(0, Number(label.getAttribute('rowSpan')) - 1) : continued ? mergedRows - 1 : 0;
+        if (!explicit && !continued) continue;
+        const payload = cells.filter((cell) => !isMerged(cell, 'hMerge') && !isMerged(cell, 'vMerge')).map(cellText).filter(Boolean);
+        if (payload.length === 1 && !isExtraLabel(compactLabel(payload[0]))) values.add(payload[0]);
+      }
+    }
+
+    const layoutLabels = new Set(elements(layout, A, 'tc').map((cell) => compactLabel(cellText(cell))));
+    const layoutSlots = placeholderShapes(layout);
+    if (['경력사항', '주요실적', '서류', '면접', '기타', '기타(교육이수및자격등)'].every((label) => layoutLabels.has(label)) &&
+      ['20', '21', '22', '23', '24'].every((idx) => layoutSlots.has(idx))) {
+      // This layout supplies the labels in the slide layout, not in the slide.
+      const slots = placeholderShapes(slide);
+      for (const idx of ['24', '22']) {
+        const value = cellText(slots.get(idx));
+        if (value && !isExtraLabel(compactLabel(value)) && !/^텍스트를 입력하십시오[.]?$/.test(value)) values.add(value);
+      }
     }
   }
   return [...values].join('\n');
@@ -164,39 +185,91 @@ const geometry = (shape) => {
   };
 };
 
-const findPortrait = async (zip, slides, paths) => {
+const readSourceSlide = async (zip, path) => {
+  const slideFile = path.split('/').pop();
+  const rels = elements(await readXml(zip, 'ppt/slides/_rels/' + slideFile + '.rels'), PKG, 'Relationship')
+    .filter((rel) => !rel.hasAttribute('TargetMode'));
+  const layoutName = rels.find((rel) => rel.getAttribute('Type') === R + '/slideLayout')
+    ?.getAttribute('Target')?.match(/^(?:\.\.\/|\/ppt\/)slideLayouts\/(slideLayout\d+\.xml)$/)?.[1];
+  const [slide, layout] = await Promise.all([
+    readXml(zip, path),
+    layoutName ? readXml(zip, 'ppt/slideLayouts/' + layoutName) : null,
+  ]);
+  return { slide, layout, rels };
+};
+
+const embeddedImage = (fill) => child(fill, A, 'blip')?.getAttributeNS(R, 'embed');
+
+const addTablePortraits = (slide, add) => {
+  for (const table of elements(slide, A, 'tbl')) {
+    for (const row of elements(table, A, 'tr')) {
+      const [firstCell, ...others] = rowCells(row);
+      if (Number(firstCell?.getAttribute('rowSpan')) < 2 || !firstCell?.hasAttribute('rowSpan')) continue;
+      const labels = others.map((cell) => compactLabel(cellText(cell)));
+      if (!labels.some((label) => /^(?:이름|성명)$/.test(label)) || !labels.includes('생년월일')) continue;
+      const id = embeddedImage(child(child(firstCell, A, 'tcPr'), A, 'blipFill'));
+      if (id) add(id, true);
+    }
+  }
+};
+
+const imagePayload = async (source, extension) => {
+  const ext = /^jpe?g$/i.test(extension) ? 'jpeg' : extension.toLowerCase();
+  const type = 'image/' + ext;
+  const bitmap = await createImageBitmap(new Blob([source], { type })).catch(() => null);
+  if (!bitmap) return null;
+  try {
+    const ratio = bitmap.width / bitmap.height;
+    if (ext === 'jpeg' || ext === 'png') return { bytes: source, ext, type, ratio };
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext('2d');
+    if (!context) return null;
+    context.drawImage(bitmap, 0, 0);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    return blob ? { bytes: await blob.arrayBuffer(), ext: 'png', type: 'image/png', ratio } : null;
+  } finally {
+    bitmap.close();
+  }
+};
+
+const findPortrait = async (zip, sources) => {
   const size = first(await readXml(zip, PRESENTATION), P, 'sldSz');
   const width = Number(size?.getAttribute('cx'));
   const height = Number(size?.getAttribute('cy'));
   if (!width || !height) return null;
-  const candidates = [];
-  slides.forEach((slide, index) => {
+  const candidates = new Map();
+  sources.forEach(({ slide, layout, rels }, index) => {
+    const add = (id, explicit) => {
+      const key = index + ':' + id;
+      const rel = rels.find((item) => item.getAttribute('Id') === id && item.getAttribute('Type') === R + '/image');
+      if (rel) candidates.set(key, { target: rel.getAttribute('Target'), explicit: explicit || candidates.get(key)?.explicit });
+    };
+    addTablePortraits(slide, add);
+    const layoutSlots = placeholderShapes(layout);
     const tree = first(slide, P, 'spTree');
     for (const shape of tree?.children || []) {
-      const { x, y, w, h } = geometry(shape);
-      if (!(w >= width * 0.08 && w <= width * 0.3 && h >= height * 0.12 && h <= height * 0.53 &&
-          x >= 0 && x <= width * 0.22 && y >= 0 && y <= height * 0.30 && w / h >= 0.45 && w / h <= 1.03)) continue;
       const fill = child(shape, P, 'blipFill') || child(child(shape, P, 'spPr'), A, 'blipFill');
-      const id = child(fill, A, 'blip')?.getAttributeNS(R, 'embed');
-      if (id) candidates.push({ index, id });
+      const id = embeddedImage(fill);
+      if (!id) continue;
+      const placeholder = first(shape, P, 'ph');
+      const explicit = placeholder?.getAttribute('type') === 'pic';
+      const local = geometry(shape);
+      const { x, y, w, h } = local.xfrm || !explicit ? local : geometry(layoutSlots.get(placeholder.getAttribute('idx')));
+      if (!(w >= width * 0.08 && w <= width * 0.3 && h >= height * 0.12 && h <= height * 0.53 &&
+          x >= 0 && x <= width * 0.22 && y >= 0 && y <= height * 0.30 && w / h >= 0.45 && w / h <= (explicit ? 1.30 : 1.03))) continue;
+      add(id, explicit);
     }
   });
-  if (candidates.length !== 1) return null;
-  const { index, id } = candidates[0];
-  const slideFile = paths[index].split('/').pop();
-  const rel = elements(await readXml(zip, 'ppt/slides/_rels/' + slideFile + '.rels'), PKG, 'Relationship')
-    .find((item) => item.getAttribute('Id') === id && item.getAttribute('Type') === R + '/image');
-  const target = rel?.getAttribute('Target').match(/^(?:\.\.\/media\/|\/ppt\/media\/)([^/\\]+\.(png|jpe?g))$/i);
-  if (!target || rel.hasAttribute('TargetMode')) return null;
+  const available = [...candidates.values()];
+  const marked = available.filter((candidate) => candidate.explicit);
+  const selected = marked.length ? marked : available;
+  if (selected.length !== 1) return null;
+  const target = selected[0].target?.match(/^(?:\.\.\/media\/|\/ppt\/media\/)([^/\\]+\.(png|jpe?g|gif|bmp|webp))$/i);
+  if (!target) return null;
   const bytes = await zip.file('ppt/media/' + target[1])?.async('uint8array');
-  if (!bytes) return null;
-  const ext = target[2].toLowerCase() === 'png' ? 'png' : 'jpeg';
-  const type = 'image/' + ext;
-  const bitmap = await createImageBitmap(new Blob([bytes], { type })).catch(() => null);
-  if (!bitmap) return null;
-  const ratio = bitmap.width / bitmap.height;
-  bitmap.close();
-  return { bytes, ext, type, ratio };
+  return bytes ? imagePayload(bytes, target[2]) : null;
 };
 
 const addPortrait = (shape, layoutShape, rels, contentTypes, portrait, result) => {
@@ -235,7 +308,7 @@ const convert = async (template, upload) => {
   }
   const source = await JSZip.loadAsync(await upload.file.arrayBuffer());
   const paths = Object.keys(source.files).filter((path) => /^ppt\/slides\/slide\d+\.xml$/.test(path));
-  const slides = await Promise.all(paths.map((path) => readXml(source, path)));
+  const slides = await Promise.all(paths.map((path) => readSourceSlide(source, path)));
   const { fields, hasUnclassified } = getSaraminFields(row, extractCredentials(slides));
   const parser = new DOMParser();
   const slide = parser.parseFromString(template.slide, 'application/xml');
@@ -247,7 +320,7 @@ const convert = async (template, upload) => {
   for (const [idx, value] of Object.entries(fields)) fillText(slots.get(idx), template.layoutSlots.get(idx), value, idx);
   // Avoid showing the layout prompt for an unused English name.
   slots.get('63').remove();
-  const portrait = await findPortrait(source, slides, paths);
+  const portrait = await findPortrait(source, slides);
   if (portrait) addPortrait(slots.get(PORTRAIT), template.layoutSlots.get(PORTRAIT), rels, contentTypes, portrait, result);
   result.file(SLIDE, xml(slide));
   result.file(SLIDE_RELS, xml(rels));
@@ -260,13 +333,15 @@ const convert = async (template, upload) => {
 };
 
 export const buildSaraminDownload = async (template, uploads, onProgress) => {
+  const layout = template.parts.find(([path]) => path === LAYOUT)?.[1];
+  const layoutSlots = placeholderShapes(new DOMParser().parseFromString(layout, 'application/xml'));
   const files = [];
   const issues = [];
   for (const [index, upload] of uploads.entries()) {
     onProgress(index + 1);
     const label = upload.sourceRelativePath || upload.file.name;
     try {
-      const file = await convert(template, upload);
+      const file = await convert({ ...template, layoutSlots }, upload);
       files.push(file);
       if (file.warnings.length) issues.push(label + ': ' + file.warnings.join(', '));
     } catch (error) {

@@ -16,6 +16,13 @@ test('does not infer a category for generic or combined evaluation experience', 
   assert.deepEqual(splitSaraminEvaluation('미상'), { interview: '', screening: '', hasUnclassified: false });
 });
 
+test('recognizes explicit screening labels on the same line as interview history', () => {
+  assert.deepEqual(
+    splitSaraminEvaluation('면접: 가상공사, 가상재단 서류: 가상은행, 가상협회 자문: 가상기관'),
+    { interview: '가상공사, 가상재단', screening: '가상은행, 가상협회', hasUnclassified: true }
+  );
+});
+
 test('maps only documented education, career and contacts into the template', () => {
   const { fields } = getSaraminFields({
     name: '가상위원',

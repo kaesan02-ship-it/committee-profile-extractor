@@ -249,6 +249,20 @@ const extractEmail = (text = '') => {
   return match ? normalizeEmail(match[0]) : '';
 };
 
+// For email lookup only: a formatting boundary is not a space in the slide.
+const emailLookupText = (text, paragraph, runs) => {
+  if (runs.length < 2 || !text.includes('@') || text.indexOf('@') !== text.lastIndexOf('@') ||
+      /<a:(?:br|tab|fld)\b|<a:t\s|<\/a:p>[\s\S]*<a:t>/.test(paragraph)) return text;
+  const match = text.match(EMAIL_PATTERN);
+  if (!match) return text;
+  const raw = runs.join('');
+  const rawMatch = raw.match(EMAIL_PATTERN);
+  if (!rawMatch || !/(?:^|[/|:：;,(])\s*$/.test(raw.slice(0, rawMatch.index))) return text;
+  const original = normalizeEmail(rawMatch[0]);
+  if (!/^[a-z]/i.test(original) || original.slice(1) !== normalizeEmail(match[0])) return text;
+  return text.slice(0, match.index) + original[0] + text.slice(match.index);
+};
+
 const normalizePhoneDigits = (raw = '') => {
   let digits = String(raw).replace(/\D/g, '');
   if (digits.startsWith('82') && digits[2] === '1') {
@@ -1634,6 +1648,7 @@ const extractNodesAndText = async (zip) => {
     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 
   const allNodes = [];
+  const emailNodes = [];
   const shapeTexts = [];
   const shapeRecords = [];
   let allText = '';
@@ -1667,20 +1682,22 @@ const extractNodesAndText = async (zip) => {
 
     for (const paragraph of paragraphs) {
       const matches = paragraph.match(/<a:t>([^<]*)<\/a:t>/g) || [];
-      const text = matches
-        .map((item) => item.replace(/<\/?a:t>/g, '').trim())
+      const runs = matches.map((item) => item.replace(/<\/?a:t>/g, ''));
+      const text = runs
+        .map((run) => run.trim())
         .filter(Boolean)
         .join(' ')
         .trim();
 
       if (text) {
         allNodes.push(text);
+        emailNodes.push(emailLookupText(text, paragraph, runs));
         allText += `${text}\n`;
       }
     }
   }
 
-  return { allNodes, allText, shapeTexts, shapeRecords };
+  return { allNodes, emailNodes, allText, shapeTexts, shapeRecords };
 };
 
 const FIXED_LAYOUT_HEADER_PATTERN = /(?:기본\s*인적사항|소속\s*및\s*연락처|전문\s*분야|경력사항\s*및|주요\s*실적)/;
@@ -2052,7 +2069,7 @@ export const parsePptxProfileInput = async (input, fileName = '', sourcePath = f
 
   try {
     const zip = await JSZip.loadAsync(input);
-    const { allNodes, allText, shapeRecords } = await extractNodesAndText(zip);
+    const { allNodes, emailNodes, allText, shapeRecords } = await extractNodesAndText(zip);
     const fixedLayoutProfile = getFixedLayoutProfile(shapeRecords);
     const row = createEmptyProfile(fileName);
     const fileNameCandidate = extractNameFromFileName(fileName);
@@ -2087,8 +2104,8 @@ export const parsePptxProfileInput = async (input, fileName = '', sourcePath = f
     );
 
     row.email = firstNonEmpty(
-      findLabeledValue(allNodes, FIELD_LABELS.email, { lookAhead: 10, validator: extractEmail }),
-      extractEmail(allText),
+      findLabeledValue(emailNodes, FIELD_LABELS.email, { lookAhead: 10, validator: extractEmail }),
+      extractEmail(emailNodes.join('\n')),
       EMPTY_VALUE
     );
 

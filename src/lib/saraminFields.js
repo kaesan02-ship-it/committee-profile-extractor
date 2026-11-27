@@ -12,7 +12,7 @@ const OTHER_LABEL = '(?:서류\\s*면접|기타|자격(?:\\s*및\\s*이수)?|자
 const COMBINED_LABEL = `(?:${ACTIVE_LABEL}\\s*[/·,및&]+\\s*${ACTIVE_LABEL})`;
 const LABEL = `(?:${COMBINED_LABEL}|${ACTIVE_LABEL}|${OTHER_LABEL})`;
 const evaluationHeading = new RegExp(
-  `[\\[<＜【(]\\s*(${LABEL})\\s*[\\]>＞】)]\\s*[:：]?|(?:^|\\n)\\s*[•●▪-]?\\s*(${LABEL})(?:\\s*[:：–-]|(?=\\n|$))`,
+  `[\\[<＜【(]\\s*(${LABEL})\\s*[\\]>＞】)]\\s*[:：]?|(?:^|\\s)[•●▪-]?\\s*(${LABEL})\\s*[:：]|(?:^|\\n)\\s*[•●▪-]?\\s*(${LABEL})(?:\\s*[–-]|(?=\\n|$))`,
   'gi'
 );
 
@@ -22,7 +22,7 @@ export const splitSaraminEvaluation = (value) => {
   const labels = [...text.matchAll(evaluationHeading)];
   let hasUnclassified = Boolean(text.slice(0, labels[0]?.index ?? text.length).trim());
   labels.forEach((match, index) => {
-    const label = match[1] || match[2];
+    const label = match[1] || match[2] || match[3];
     const body = text.slice(match.index + match[0].length, labels[index + 1]?.index)
       .replace(/^\s*[:：]\s*/, '').trim();
     if (!body) return;

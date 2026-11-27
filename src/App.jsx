@@ -1,8 +1,9 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import JSZip from 'jszip';
 import { useDropzone } from 'react-dropzone';
 import { EMPTY_VALUE, parsePptxProfile } from './lib/pptProfileParser';
 import { buildProfileWorkbook } from './lib/profileWorkbook.js';
+import { forgetSaraminTemplate, loadSaraminTemplate, saveSaraminTemplate } from './lib/saraminTemplateStorage.js';
 
 const normalizeRelativePath = (relativePath = '', fallbackName = '') => {
   const normalized = String(relativePath || '')
@@ -92,12 +93,24 @@ function App() {
   const [progress, setProgress] = useState(0);
   const [saraminProgress, setSaraminProgress] = useState(null);
   const [saraminResult, setSaraminResult] = useState(null);
+  const [saraminTemplate, setSaraminTemplate] = useState(undefined);
+  const [templateMessage, setTemplateMessage] = useState('');
+  const [isTemplateSaved, setIsTemplateSaved] = useState(false);
 
   const fileInputRef = useRef(null);
   const folderInputRef = useRef(null);
   const saraminInputRef = useRef(null);
-  const saraminTemplateRef = useRef(null);
   const isConvertingPpt = saraminProgress !== null;
+
+  useEffect(() => {
+    let active = true;
+    loadSaraminTemplate().catch(() => null).then((saved) => {
+      if (!active) return;
+      setSaraminTemplate(saved ?? null);
+      setIsTemplateSaved(Boolean(saved));
+    });
+    return () => { active = false; };
+  }, []);
 
   const onDrop = useCallback(async (acceptedFiles) => {
     const collected = [];
@@ -179,8 +192,14 @@ function App() {
     setSaraminResult(null);
     try {
       const { prepareSaraminTemplate, buildSaraminDownload } = await import('./lib/saraminPptx.js');
-      if (templateFile) saraminTemplateRef.current = await prepareSaraminTemplate(templateFile);
-      const result = await buildSaraminDownload(saraminTemplateRef.current, files, setSaraminProgress);
+      const template = templateFile ? await prepareSaraminTemplate(templateFile) : saraminTemplate;
+      if (templateFile) {
+        const saved = await saveSaraminTemplate(template).then(() => true, () => false);
+        setSaraminTemplate(template);
+        setIsTemplateSaved(saved);
+        setTemplateMessage(saved ? '' : '이 브라우저에서는 양식을 저장할 수 없어 현재 탭에서만 사용할 수 있습니다.');
+      }
+      const result = await buildSaraminDownload(template, files, setSaraminProgress);
       if (result.blob) {
         const url = URL.createObjectURL(result.blob);
         const link = document.createElement('a');
@@ -194,6 +213,19 @@ function App() {
       setSaraminResult({ count: 0, total: files.length, issues: [error.message] });
     } finally {
       setSaraminProgress(null);
+    }
+  };
+
+  const clearTemplate = async () => {
+    setSaraminTemplate(undefined);
+    setTemplateMessage('');
+    try {
+      if (isTemplateSaved) await forgetSaraminTemplate();
+      setSaraminTemplate(null);
+      setIsTemplateSaved(false);
+    } catch {
+      setSaraminTemplate(saraminTemplate);
+      setTemplateMessage('저장한 양식을 지우지 못했습니다.');
     }
   };
 
@@ -211,7 +243,6 @@ function App() {
     setIsProcessing(false);
     setIsDownloading(false);
     setSaraminResult(null);
-    saraminTemplateRef.current = null;
   };
 
   const stats = useMemo(() => ({
@@ -300,8 +331,8 @@ function App() {
             </button>
             <button
               className="btn-secondary"
-              disabled={isProcessing || isDownloading || isConvertingPpt}
-              onClick={() => saraminTemplateRef.current ? downloadSaramin() : saraminInputRef.current?.click()}
+              disabled={isProcessing || isDownloading || isConvertingPpt || saraminTemplate === undefined}
+              onClick={() => saraminTemplate ? downloadSaramin() : saraminInputRef.current?.click()}
             >
               {isConvertingPpt
                 ? (saraminProgress ? 'PPT 변환 중 ' + saraminProgress + ' / ' + files.length : '양식 확인 중...')
@@ -325,6 +356,7 @@ function App() {
           </div>
 
           <div aria-live="polite">
+            {templateMessage && <p className="saramin-result">{templateMessage}</p>}
             {saraminResult && (
               <div className="saramin-result">
                 <p>사람인 PPT 변환 {saraminResult.count}/{saraminResult.total}건 완료</p>
@@ -339,6 +371,16 @@ function App() {
               </div>
             )}
           </div>
+
+          {saraminTemplate && (
+            <button
+              className="btn-secondary saramin-template-reset"
+              disabled={isConvertingPpt}
+              onClick={clearTemplate}
+            >
+              {isTemplateSaved ? '저장한 사람인 양식 지우기' : '선택한 사람인 양식 지우기'}
+            </button>
+          )}
 
           {isProcessing && (
             <div className="progress-wrap">
