@@ -101,7 +101,9 @@ function App() {
   const fileInputRef = useRef(null);
   const folderInputRef = useRef(null);
   const saraminInputRef = useRef(null);
+  const saraminDownloadRef = useRef(null);
   const isConvertingPpt = saraminProgress !== null;
+  const saraminDownloadUrl = saraminResult?.url;
 
   useEffect(() => {
     let active = true;
@@ -112,6 +114,12 @@ function App() {
     });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (!saraminDownloadUrl) return;
+    saraminDownloadRef.current?.click();
+    return () => URL.revokeObjectURL(saraminDownloadUrl);
+  }, [saraminDownloadUrl]);
 
   const onDrop = useCallback(async (acceptedFiles) => {
     if (!acceptedFiles.length) return;
@@ -149,7 +157,10 @@ function App() {
       }
     }
 
-    if (collected.length) setFiles((prev) => [...prev, ...collected]);
+    if (collected.length) {
+      setFiles((prev) => [...prev, ...collected]);
+      setSaraminResult(null);
+    }
     const skipped = unreadableArchives.length
       ? '열 수 없는 ZIP ' + unreadableArchives.length + '개를 건너뛰었습니다: ' + unreadableArchives.join(', ')
       : '';
@@ -214,8 +225,11 @@ function App() {
     if (!files.length || isConvertingPpt) return;
     setSaraminProgress(0);
     setSaraminResult(null);
+    if (templateFile) setTemplateMessage('');
+    let failureTitle = '사람인 PPT 변환을 시작하지 못했습니다.';
     try {
       const { prepareSaraminTemplate, buildSaraminDownload } = await import('./lib/saraminPptx.js');
+      failureTitle = templateFile ? '선택한 사람인 양식을 사용할 수 없습니다.' : '사람인 PPT 변환에 실패했습니다.';
       const template = templateFile ? await prepareSaraminTemplate(templateFile) : saraminTemplate;
       if (templateFile) {
         const saved = await saveSaraminTemplate(template).then(() => true, () => false);
@@ -223,18 +237,17 @@ function App() {
         setIsTemplateSaved(saved);
         setTemplateMessage(saved ? '' : '이 브라우저에서는 양식을 저장할 수 없어 현재 탭에서만 사용할 수 있습니다.');
       }
+      failureTitle = '사람인 PPT 변환에 실패했습니다.';
       const result = await buildSaraminDownload(template, files, setSaraminProgress);
-      if (result.blob) {
-        const url = URL.createObjectURL(result.blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = result.name;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-      }
-      setSaraminResult({ count: result.count, total: files.length, issues: result.issues });
+      setSaraminResult({
+        count: result.count,
+        total: files.length,
+        issues: result.issues,
+        name: result.name,
+        url: result.blob ? URL.createObjectURL(result.blob) : null,
+      });
     } catch (error) {
-      setSaraminResult({ count: 0, total: files.length, issues: [error.message] });
+      setSaraminResult({ failureTitle, detail: error?.message || '파일을 다시 선택해 주세요.' });
     } finally {
       setSaraminProgress(null);
     }
@@ -372,8 +385,9 @@ function App() {
               aria-label="빈 사람인 프로필 양식 4.2 선택"
               accept=".pptx"
               onChange={(event) => {
-                const template = event.target.files[0];
-                event.target.value = '';
+                const input = event.currentTarget;
+                const template = input.files[0];
+                input.value = '';
                 if (template) downloadSaramin(template);
               }}
             />
@@ -384,10 +398,24 @@ function App() {
 
           <div aria-live="polite">
             {templateMessage && <p className="saramin-result">{templateMessage}</p>}
+            {isConvertingPpt && (
+              <p className="saramin-result">
+                {saraminProgress ? `사람인 변환 중: ${saraminProgress}/${files.length}건` : '사람인 양식 확인 중…'}
+              </p>
+            )}
             {saraminResult && (
               <div className="saramin-result">
-                <p>사람인 PPT 변환 {saraminResult.count}/{saraminResult.total}건 완료</p>
-                {saraminResult.issues.length > 0 && (
+                {saraminResult.failureTitle ? (
+                  <p><strong>{saraminResult.failureTitle}</strong> {saraminResult.detail}</p>
+                ) : (
+                  <p>사람인 PPT 변환 {saraminResult.count}/{saraminResult.total}건 완료</p>
+                )}
+                {saraminDownloadUrl && (
+                  <a ref={saraminDownloadRef} className="saramin-download" href={saraminDownloadUrl} download={saraminResult.name}>
+                    {saraminResult.total === 1 ? '변환된 PPTX 다운로드' : '변환된 ZIP 다운로드'}
+                  </a>
+                )}
+                {saraminResult.issues?.length > 0 && (
                   <details open={!saraminResult.count}>
                     <summary>확인 필요한 파일 {saraminResult.issues.length}건</summary>
                     <ul>

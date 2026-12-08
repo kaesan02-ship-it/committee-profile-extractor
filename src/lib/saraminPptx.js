@@ -62,7 +62,10 @@ const retainRelationships = (doc, targets) => {
 };
 
 export const prepareSaraminTemplate = async (file) => {
-  const zip = await JSZip.loadAsync(await file.arrayBuffer()).catch(() => { throw invalidTemplate(); });
+  const bytes = await file.arrayBuffer().catch(() => {
+    throw new Error('선택한 PPTX 파일을 읽지 못했습니다. 파일이 이 PC에 저장되어 있는지 확인해 주세요.');
+  });
+  const zip = await JSZip.loadAsync(bytes).catch(() => { throw invalidTemplate(); });
   const [slide, layout, presentation, presRels, rootRels, slideRels, contentTypes] = await Promise.all(
     [SLIDE, LAYOUT, PRESENTATION, PRES_RELS, ROOT_RELS, SLIDE_RELS, CONTENT_TYPES].map((path) => readXml(zip, path))
   );
