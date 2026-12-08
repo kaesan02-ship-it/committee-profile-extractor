@@ -55,6 +55,14 @@ const placeholderShapes = (doc) => new Map(elements(doc, P, 'sp')
   .map((shape) => [first(shape, P, 'ph')?.getAttribute('idx'), shape])
   .filter(([idx]) => idx));
 
+const compactShapeText = (node) => elements(node, A, 't').map((text) => text.textContent).join('').replace(/\s/g, '');
+
+const hasEvaluationHeadings = (doc) => elements(doc, P, 'sp')
+  .filter((shape) => !first(shape, P, 'ph'))
+  .map(compactShapeText)
+  .filter((text) => text === '[면접]' || text === '[서류]')
+  .join('') === '[면접][서류]';
+
 const retainRelationships = (doc, targets) => {
   elements(doc, PKG, 'Relationship').forEach((rel) => {
     if (!targets.includes(rel.getAttribute('Target')) || rel.hasAttribute('TargetMode')) rel.remove();
@@ -74,9 +82,15 @@ export const prepareSaraminTemplate = async (file) => {
 
   const slots = placeholderShapes(slide);
   const layoutSlots = placeholderShapes(layout);
-  const labels = elements(slide, A, 't').map((node) => node.textContent).join('');
+  const labels = compactShapeText(slide);
+  const usesExpectedLayout = elements(slideRels, PKG, 'Relationship').some((rel) =>
+    rel.getAttribute('Type') === R + '/slideLayout' &&
+    rel.getAttribute('Target') === '../slideLayouts/slideLayout1.xml' && !rel.hasAttribute('TargetMode'));
+  // Some 4.2 templates keep the two headings in the layout instead of the blank slide.
+  const hasBlankSlideHeadings = labels === '[면접][서류]';
+  const hasInheritedHeadings = !labels && usesExpectedLayout && hasEvaluationHeadings(layout);
   if (![...TEXT_SLOTS, PORTRAIT].every((idx) => slots.has(idx) && layoutSlots.has(idx)) ||
-    labels.replace(/\s/g, '') !== '[면접][서류]' ||
+    (!hasBlankSlideHeadings && !hasInheritedHeadings) ||
     elements(slide, P, 'pic').length || elements(slide, P, 'graphicFrame').length) throw invalidTemplate();
 
   // Build from the blank slide and its layout only. The example slide, photos,
